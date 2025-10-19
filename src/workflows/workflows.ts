@@ -32,7 +32,6 @@ export async function searchVendorsWorkflow(
   const chunks = chunkBySize(unifiedOffers, 100, 700_000); // max 100 items or ~700KB JSON per chunk
 
   if (!chunks.length) {
-    console.log(`No offers to process. Notifying client immediately.`);
     // Use activity to perform side effects (HTTP) outside workflow sandbox
     await storeAndNotifyActivity({ offers: [] });
     return;
@@ -146,6 +145,36 @@ export async function bookingWorkflow(booking: BookingPayload): Promise<void> {
   await notifyCompleteActivity({ bookingId: booking.id, finalStatus });
 
   console.log(`[${wid}] Booking completed for bookingId=${booking.id} with finalStatus=${finalStatus}`);
+}
+
+// --- Post-payment Workflow ---
+// Triggered by backend after successful payment verification. Best-effort.
+export async function postPaymentWorkflow(booking: BookingPayload): Promise<void> {
+  const wid = wf.workflowInfo().workflowId;
+  console.log(`[${wid}] Post-payment workflow started for bookingId=${booking.id}`);
+
+  for (const item of booking.items) {
+    if (item.product_type !== 'flight') continue;
+    try {
+      const { base64 } = await generateVoucherActivity({ booking, item, vendor_reference: (item as any)?.vendor_reference });
+      const key = `bookings/flights/${booking.id}/${item.id}/voucher.pdf`;
+      const { s3Key } = await uploadBufferToS3Activity({ bufferBase64: base64, key, contentType: 'application/pdf' });
+      const email = (booking as any)?.contact_info?.details?.email || (booking as any)?.contact_info?.email;
+      if (email) {
+        await sendBookingEmailActivity({ to: String(email), booking, item, voucherKey: s3Key });
+      }
+    } catch (e) {
+      console.log(`[${wid}] Post-payment steps failed for bookingId=${booking.id}, itemId=${item.id}:`, String(e));
+    }
+  }
+
+  try {
+    await cleanupFlightResultsActivity();
+  } catch (e) {
+    console.log(`[${wid}] Cleanup after payment failed (non-fatal):`, String(e));
+  }
+
+  console.log(`[${wid}] Post-payment workflow finished for bookingId=${booking.id}`);
 }
 
 // Deterministic helpers (workflow-safe)

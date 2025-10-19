@@ -29,6 +29,33 @@ app.post("/search-travel", async (req, res) => {
       taskQueue: "start-travel-search",
       workflowId: `wf-${uuidv4()}`,
     });
+
+// Post-payment hook: backend calls this AFTER verifying payment success.
+// Triggers a dedicated workflow to generate/upload voucher(s) and email the customer.
+app.post("/post-payment", async (req, res) => {
+  try {
+    // Accept the same booking envelope structure as /book-travel for now
+    const validated = validateAndShapeBooking(req.body);
+
+    const client = getTemporalClient();
+    const handle = await client.workflow.start("postPaymentWorkflow", {
+      args: [validated.booking],
+      taskQueue: "start-travel-search",
+      workflowId: `postpay-${validated.booking.id}-${uuidv4()}`,
+    });
+
+    res.json({
+      workflowId: handle.workflowId,
+      statusEndpoint: `/workflow-status/${handle.workflowId}`,
+    });
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return res.status(400).json({ message: "Invalid booking payload", errors: error.flatten().fieldErrors });
+    }
+    console.error("Error starting post-payment workflow:", error);
+    res.status(500).json({ message: "An unexpected error occurred." });
+  }
+});
     res.json({
       workflowId: handle.workflowId,
       statusEndpoint: `/workflow-status/${handle.workflowId}`,
